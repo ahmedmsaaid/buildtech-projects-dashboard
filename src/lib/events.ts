@@ -17,6 +17,7 @@ export const eventLabels = {
   link_changed: 'لينك خاص للعميل',
   site_changed: 'تعديل الصفحة الرئيسية',
   owner_signed_in: 'دخول لوحة المنصة',
+  demo_started: 'تجربة مجانية',
 } as const;
 
 export type EventAction = keyof typeof eventLabels;
@@ -47,13 +48,41 @@ export async function recordEvent(event: {
   ]);
 }
 
-/** The most recent events, newest first; for one account when given. */
+/** The most recent events, newest first; for one account when given. Visitors' demos are counted, not listed (see countDemos). */
 export function listEvents(options: { accountId?: string; limit?: number } = {}): Promise<PlatformEvent[]> {
   return query<PlatformEvent>(
     `select id, created_at, actor, account_id, account_name, action, detail from events
-     where $1::text is null or account_id = $1
+     where ($1::text is null or account_id = $1) and action <> 'demo_started'
      order by created_at desc
      limit $2`,
     [options.accountId ?? null, options.limit ?? 100],
   );
+}
+
+export interface DemoCount {
+  /** The product's key, as the platform names it. */
+  product: string;
+  today: number;
+  week: number;
+  month: number;
+  total: number;
+}
+
+/**
+ * How many visitors started a free demo of each product: today, in the last
+ * 7 and 30 days, and since counting began. The platform writes one event per
+ * demo started (its demo.ts); the demos themselves are deleted after a day.
+ */
+export async function countDemos(): Promise<{ counts: DemoCount[]; since: string | Date | null }> {
+  const counts = await query<DemoCount>(
+    `select detail as product,
+       count(*) filter (where (created_at at time zone 'Africa/Cairo')::date = (now() at time zone 'Africa/Cairo')::date)::int as today,
+       count(*) filter (where created_at > now() - interval '7 days')::int as week,
+       count(*) filter (where created_at > now() - interval '30 days')::int as month,
+       count(*)::int as total
+     from events where action = 'demo_started'
+     group by detail`,
+  );
+  const [first] = await query<{ since: string | Date | null }>("select min(created_at) as since from events where action = 'demo_started'");
+  return { counts, since: first?.since ?? null };
 }

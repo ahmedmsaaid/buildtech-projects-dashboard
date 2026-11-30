@@ -5,6 +5,7 @@
  */
 import Icon from '../components/Icon.astro';
 import Owner from '../layouts/Owner.astro';
+import { countDemos } from '../lib/events';
 import { countLiveDemos, getIncomeByProduct, listAccounts, monthlyValue, stateLabels, stateTone, subscriptionState, type SubscriptionState } from '../lib/platform';
 import { loadProducts } from '../lib/products';
 import { formatShortDay, nowIn } from '../lib/time';
@@ -16,6 +17,10 @@ const stateFilter = Astro.url.searchParams.get('state') ?? '';
 const productFilter = Astro.url.searchParams.get('product') ?? '';
 
 const [accounts, income, liveDemos] = await Promise.all([listAccounts(search), getIncomeByProduct(`${today.slice(0, 8)}01`), countLiveDemos()]);
+// Asked after the others, not with them: the local development database answers one query at a time.
+const demos = await countDemos();
+const demoOf = (product: string) => demos.counts.find((count) => count.product === product) ?? { product, today: 0, week: 0, month: 0, total: 0 };
+const demoTotal = (period: 'today' | 'week' | 'month' | 'total') => demos.counts.reduce((sum, count) => sum + count[period], 0);
 const rows = accounts.map((account) => ({ account, state: subscriptionState(account, today) }));
 
 const inProduct = productFilter ? rows.filter((row) => row.account.product === productFilter) : rows;
@@ -95,6 +100,56 @@ const link = (changes: { state?: string; product?: string }) => {
         </tbody>
       </table>
     </div>
+  </section>
+
+  <section class="card" aria-labelledby="demos-title">
+    <div class="card__head">
+      <h2 id="demos-title" class="card__title"><Icon name="users" />التجارب المجانية</h2>
+      <span class="muted small">{liveDemos > 0 ? `${liveDemos} شغّالة دلوقتي` : 'مفيش حد بيجرّب دلوقتي'}</span>
+    </div>
+    {
+      demos.since === null ? (
+        <p class="muted">لسه مفيش تجارب مسجّلة. العد بيبدأ من أول زائر يدوس "جرّبه" بعد التحديث ده.</p>
+      ) : (
+        <Fragment>
+          <div class="table-wrap">
+            <table class="cards-on-phone">
+              <thead>
+                <tr>
+                  <th>المنتج</th>
+                  <th>النهارده</th>
+                  <th>آخر 7 أيام</th>
+                  <th>آخر 30 يوم</th>
+                  <th>الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody>
+                {productList.map((product) => {
+                  const count = demoOf(product.key);
+                  return (
+                    <tr>
+                      <td>{product.customers}</td>
+                      <td data-label="النهارده">{count.today}</td>
+                      <td data-label="آخر 7 أيام">{count.week}</td>
+                      <td data-label="آخر 30 يوم">{count.month}</td>
+                      <td data-label="الإجمالي">{count.total}</td>
+                    </tr>
+                  );
+                })}
+                <tr>
+                  <td><strong>الكل</strong></td>
+                  <td data-label="النهارده"><strong>{demoTotal('today')}</strong></td>
+                  <td data-label="آخر 7 أيام"><strong>{demoTotal('week')}</strong></td>
+                  <td data-label="آخر 30 يوم"><strong>{demoTotal('month')}</strong></td>
+                  <td data-label="الإجمالي"><strong>{demoTotal('total')}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">كل مرة زائر يبدأ تجربة بتتحسب مرة. العد بدأ من {formatShortDay(new Date(demos.since).toISOString().slice(0, 10))}، واللي جرّب قبل كده مش محسوب.</p>
+        </Fragment>
+      )
+    }
   </section>
 
   <form class="row" method="get" role="search">
