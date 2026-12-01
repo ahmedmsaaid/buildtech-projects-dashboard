@@ -48,6 +48,38 @@ export async function savePlan(plan: Omit<Plan, 'id' | 'sort_order'> & { id?: st
   );
 }
 
+/**
+ * Copies one product's plans on offer to another product, skipping any the
+ * other already has by the same name and length. Returns how many were added.
+ * The copies are the other product's own from then on: changing a price
+ * there changes nothing here.
+ */
+export async function copyPlans(fromProduct: string, toProduct: string): Promise<number> {
+  const [source, existing] = [await listPlans({ product: fromProduct }), await listPlans({ product: toProduct, includeRetired: true })];
+  const missing = source.filter((plan) => !existing.some((other) => other.name === plan.name && other.months === plan.months));
+  for (const plan of missing) await savePlan({ product: toProduct, name: plan.name, months: plan.months, price: plan.price, is_active: true });
+  return missing.length;
+}
+
+/**
+ * Moves a plan one place up or down among its product's plans, which is the
+ * order customers see them in. Does nothing at either end of the list.
+ */
+export async function movePlan(id: string, direction: 'up' | 'down'): Promise<void> {
+  const [plan] = await query<{ product: string }>('select product from plans where id = $1', [id]);
+  if (!plan) return;
+
+  const ordered = await listPlans({ product: plan.product, includeRetired: true });
+  const from = ordered.findIndex((entry) => entry.id === id);
+  const to = direction === 'up' ? from - 1 : from + 1;
+  // A plan on offer does not trade places with a retired one: retired plans are always listed last.
+  if (to < 0 || to >= ordered.length || ordered[to].is_active !== ordered[from].is_active) return;
+
+  [ordered[from], ordered[to]] = [ordered[to], ordered[from]];
+  // Every plan is numbered again, so plans that shared a number end up in the order shown.
+  for (const [index, entry] of ordered.entries()) await query('update plans set sort_order = $2 where id = $1', [entry.id, index + 1]);
+}
+
 // ---------------------------------------------------------------------------
 // Subscription state
 // ---------------------------------------------------------------------------

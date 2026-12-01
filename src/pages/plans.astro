@@ -3,11 +3,15 @@
  * The catalogue of plans, per product. A customer's price is copied from its
  * plan when the plan is chosen, so changing a plan here affects new choices
  * only and never surprises a customer who already agreed a price.
+ *
+ * Plans belong to one product each, so that prices can differ. Adding a plan
+ * to several products at once, or copying a product's plans to another,
+ * saves typing the same plans again.
  */
 import Icon from '../components/Icon.astro';
 import Owner from '../layouts/Owner.astro';
 import { recordEvent } from '../lib/events';
-import { listPlans, savePlan } from '../lib/platform';
+import { copyPlans, listPlans, movePlan, savePlan } from '../lib/platform';
 import { loadProducts } from '../lib/products';
 import { getTrialDays, MAX_TRIAL_DAYS, setTrialDays } from '../lib/settings';
 import { text, wholeNumber } from '../lib/validate';
@@ -16,43 +20,67 @@ const { owner } = Astro.locals;
 const { products, productList } = await loadProducts();
 const problems: string[] = [];
 let saved = Astro.url.searchParams.has('saved');
+/** Sends the browser back to the product it was working on. */
+const backTo = (product: string) => Astro.redirect(`/plans?saved#plans-${product}`);
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
+  const action = text(form, '_action', 20);
 
-  // The trial length has a form of its own, with just this one field.
-  if (form.has('trial_days')) {
+  if (action === 'trial') {
     const days = wholeNumber(form, 'trial_days', 0, MAX_TRIAL_DAYS);
-    if (days !== null) {
+    if (days === null) problems.push(`فترة التجربة لازم تكون رقم من 0 لـ ${MAX_TRIAL_DAYS}.`);
+    else {
       await setTrialDays(days);
       await recordEvent({ actor: owner.email, action: 'plan_saved', detail: `فترة التجربة: ${days} يوم` });
       return Astro.redirect('/plans?saved');
     }
-    problems.push(`فترة التجربة لازم تكون رقم من 0 لـ ${MAX_TRIAL_DAYS}.`);
   }
 
-  const id = text(form, 'id', 40);
-  const product = text(form, 'product', 20);
-  const name = text(form, 'name', 40);
-  const months = wholeNumber(form, 'months', 1, 36);
-  const price = wholeNumber(form, 'price', 0, 1_000_000);
+  if (action === 'move') {
+    const direction = text(form, 'direction', 4);
+    if (direction === 'up' || direction === 'down') await movePlan(text(form, 'id', 40), direction);
+    return backTo(text(form, 'product', 20));
+  }
 
-  const isPlan = !form.has('trial_days');
-  if (isPlan && !products[product]) problems.push('المنتج ده مش موجود.');
-  if (isPlan && !name) problems.push('اسم الخطة مطلوب.');
-  if (isPlan && months === null) problems.push('عدد الشهور لازم يكون من 1 لـ 36.');
-  if (isPlan && price === null) problems.push('السعر لازم يكون رقم.');
+  if (action === 'copy') {
+    const from = text(form, 'from', 20);
+    const to = text(form, 'product', 20);
+    if (!products[from] || !products[to] || from === to) problems.push('اختار منتج تاني تنسخ منه.');
+    else {
+      const added = await copyPlans(from, to);
+      await recordEvent({ actor: owner.email, action: 'plan_saved', detail: `نسخ ${added} خطة من ${products[from].customers} لـ ${products[to].customers}` });
+      return backTo(to);
+    }
+  }
 
-  if (isPlan && problems.length === 0 && months !== null && price !== null) {
-    // A new plan starts active; an existing one follows its checkbox.
-    await savePlan({ id: id || undefined, product, name, months, price, is_active: id ? form.has('is_active') : true });
-    await recordEvent({ actor: owner.email, action: 'plan_saved', detail: `${products[product].customers} · ${name} · ${price} ج` });
-    return Astro.redirect('/plans?saved');
+  // One plan, saved for an existing row or added to every product that was ticked.
+  if (action === 'save' || action === 'add') {
+    const id = text(form, 'id', 40);
+    const targets = action === 'save' ? [text(form, 'product', 20)] : form.getAll('products').map(String).filter((key) => products[key]);
+    const name = text(form, 'name', 40);
+    const months = wholeNumber(form, 'months', 1, 36);
+    const price = wholeNumber(form, 'price', 0, 1_000_000);
+
+    if (targets.length === 0 || targets.some((key) => !products[key])) problems.push('اختار منتج واحد على الأقل.');
+    if (!name) problems.push('اسم الخطة مطلوب.');
+    if (months === null) problems.push('عدد الشهور لازم يكون من 1 لـ 36.');
+    if (price === null) problems.push('السعر لازم يكون رقم.');
+
+    if (problems.length === 0 && months !== null && price !== null) {
+      // A new plan starts on offer; an existing one follows its checkbox.
+      for (const product of targets) {
+        await savePlan({ id: action === 'save' ? id : undefined, product, name, months, price, is_active: action === 'save' ? form.has('is_active') : true });
+      }
+      await recordEvent({ actor: owner.email, action: 'plan_saved', detail: `${targets.map((key) => products[key].customers).join('، ')} · ${name} · ${price} ج` });
+      return targets.length === 1 ? backTo(targets[0]) : Astro.redirect('/plans?saved');
+    }
   }
   saved = false;
 }
 
 const [plans, trialDays] = [await listPlans({ includeRetired: true }), await getTrialDays()];
+const plansOf = (product: string) => plans.filter((plan) => plan.product === product);
 ---
 
 <Owner title="الخطط" subtitle="الاشتراكات والأسعار اللي بتعرضها لكل منتج">
@@ -69,6 +97,7 @@ const [plans, trialDays] = [await listPlans({ includeRetired: true }), await get
   <section class="card" aria-labelledby="trial-title">
     <h2 id="trial-title" class="card__title"><Icon name="wallet" />فترة التجربة</h2>
     <form class="row" method="post">
+      <input type="hidden" name="_action" value="trial" />
       <label for="trial_days">عدد أيام التجربة لأي عميل جديد</label>
       <input id="trial_days" class="auto" name="trial_days" type="number" value={trialDays} min="0" max={MAX_TRIAL_DAYS} required />
       <button class="btn btn--sm btn--primary" type="submit">حفظ</button>
@@ -76,35 +105,134 @@ const [plans, trialDays] = [await listPlans({ includeRetired: true }), await get
     <p class="hint">ده الرقم الافتراضي. وإنت بتضيف عميل تقدر تكتبله رقم مختلف، و0 معناها من غير تجربة.</p>
   </section>
 
-  {
-    productList.map((product) => (
-      <section class="card" aria-labelledby={`plans-${product.key}`}>
-        <h2 id={`plans-${product.key}`} class="card__title"><Icon name={product.icon} />{product.customers}</h2>
-
-        {plans.filter((plan) => plan.product === product.key).map((plan) => (
-          <form class="row" method="post">
-            <input type="hidden" name="id" value={plan.id} />
-            <input type="hidden" name="product" value={product.key} />
-            <input class="grow" name="name" type="text" value={plan.name} aria-label="اسم الخطة" required maxlength="40" />
-            <input class="auto" name="months" type="number" value={plan.months} min="1" max="36" aria-label="عدد الشهور" required />
-            <input class="auto" name="price" type="number" value={plan.price} min="0" aria-label="السعر بالجنيه" required />
-            <label class="small">
-              <input type="checkbox" name="is_active" checked={plan.is_active} />
-              معروضة
+  <section class="card" aria-labelledby="add-title">
+    <h2 id="add-title" class="card__title"><Icon name="plus" />خطة جديدة</h2>
+    <form class="stack" method="post">
+      <input type="hidden" name="_action" value="add" />
+      <div class="row">
+        <input class="grow" name="name" type="text" placeholder="اسم الخطة، مثال: سنوي" aria-label="اسم الخطة الجديدة" required maxlength="40" />
+        <input class="auto" name="months" type="number" placeholder="شهور" min="1" max="36" aria-label="عدد شهور الخطة الجديدة" required />
+        <input class="auto" name="price" type="number" placeholder="السعر" min="0" aria-label="سعر الخطة الجديدة" required />
+      </div>
+      <fieldset class="targets">
+        <legend>تتضاف لأنهي منتجات؟</legend>
+        {
+          productList.map((product) => (
+            <label>
+              <input type="checkbox" name="products" value={product.key} checked />
+              {product.customers}
             </label>
-            <button class="btn btn--sm" type="submit">حفظ</button>
-          </form>
-        ))}
+          ))
+        }
+      </fieldset>
+      <div><button class="btn btn--primary" type="submit">ضيف الخطة</button></div>
+    </form>
+    <p class="hint">الخطة بتتضاف بنفس الاسم والسعر لكل منتج معلّم عليه، وبعدها تقدر تغيّر سعر كل منتج لوحده من تحت.</p>
+  </section>
 
-        <form class="row" method="post">
-          <input type="hidden" name="product" value={product.key} />
-          <input class="grow" name="name" type="text" placeholder="خطة جديدة، مثال: نص سنوي" aria-label="اسم الخطة الجديدة" required maxlength="40" />
-          <input class="auto" name="months" type="number" placeholder="شهور" min="1" max="36" aria-label="عدد شهور الخطة الجديدة" required />
-          <input class="auto" name="price" type="number" placeholder="السعر" min="0" aria-label="سعر الخطة الجديدة" required />
-          <button class="btn btn--sm btn--primary" type="submit">إضافة</button>
-        </form>
-        <p class="hint">الخانات بالترتيب: الاسم، عدد الشهور اللي الدفعة بتغطيها، السعر بالجنيه. تعديل خطة ما بيغيّرش سعر العملاء اللي عليها فعلاً.</p>
-      </section>
-    ))
+  {
+    productList.map((product) => {
+      const own = plansOf(product.key);
+      // Products that have something to copy from.
+      const sources = productList.filter((other) => other.key !== product.key && plansOf(other.key).some((plan) => plan.is_active));
+      return (
+        <section class="card" aria-labelledby={`plans-${product.key}`}>
+          <h2 id={`plans-${product.key}`} class="card__title"><Icon name={product.icon} />{product.customers}</h2>
+
+          {own.length === 0 && <p class="muted">لسه مفيش خطط للمنتج ده.</p>}
+
+          {own.map((plan, index) => (
+            <div class="plan">
+              <form class="plan__move" method="post">
+                <input type="hidden" name="_action" value="move" />
+                <input type="hidden" name="id" value={plan.id} />
+                <input type="hidden" name="product" value={product.key} />
+                <button class="btn btn--sm btn--ghost" type="submit" name="direction" value="up" aria-label={`طلّع ${plan.name} لفوق`} disabled={index === 0 || own[index - 1].is_active !== plan.is_active}>↑</button>
+                <button class="btn btn--sm btn--ghost" type="submit" name="direction" value="down" aria-label={`نزّل ${plan.name} لتحت`} disabled={index === own.length - 1 || own[index + 1].is_active !== plan.is_active}>↓</button>
+              </form>
+              <form class="row grow" method="post">
+                <input type="hidden" name="_action" value="save" />
+                <input type="hidden" name="id" value={plan.id} />
+                <input type="hidden" name="product" value={product.key} />
+                <input class="grow" name="name" type="text" value={plan.name} aria-label="اسم الخطة" required maxlength="40" />
+                <input class="auto" name="months" type="number" value={plan.months} min="1" max="36" aria-label="عدد الشهور" required />
+                <input class="auto" name="price" type="number" value={plan.price} min="0" aria-label="السعر بالجنيه" required />
+                <label class="small">
+                  <input type="checkbox" name="is_active" checked={plan.is_active} />
+                  معروضة
+                </label>
+                <button class="btn btn--sm" type="submit">حفظ</button>
+              </form>
+            </div>
+          ))}
+
+          {
+            sources.length > 0 && (
+              <form class="row" method="post">
+                <input type="hidden" name="_action" value="copy" />
+                <input type="hidden" name="product" value={product.key} />
+                <label class="small muted" for={`from-${product.key}`}>انسخ خطط</label>
+                <select id={`from-${product.key}`} class="auto" name="from">
+                  {sources.map((other) => <option value={other.key}>{other.customers}</option>)}
+                </select>
+                <button class="btn btn--sm" type="submit">انسخ هنا</button>
+              </form>
+            )
+          }
+          <p class="hint">الخانات بالترتيب: الاسم، عدد الشهور اللي الدفعة بتغطيها، السعر بالجنيه. الأسهم بتغيّر ترتيب الخطط زي ما العميل بيشوفها. تعديل خطة ما بيغيّرش سعر العملاء اللي عليها فعلاً.</p>
+        </section>
+      );
+    })
   }
 </Owner>
+
+<style>
+  .plan {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+
+  .plan__move {
+    display: flex;
+    flex: none;
+  }
+
+  .plan__move .btn {
+    min-width: 2.25rem;
+    padding-inline: 0;
+    font-size: 1rem;
+  }
+
+  .targets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2) var(--s5);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .targets legend {
+    margin-block-end: var(--s2);
+    padding: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .targets label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: 2rem;
+  }
+
+  /* On a phone the arrows sit above the plan's fields instead of squeezing them. */
+  @media (max-width: 40rem) {
+    .plan {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>
