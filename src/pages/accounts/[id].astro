@@ -22,7 +22,7 @@ import {
   subscriptionState,
   updateSubscription,
 } from '../../lib/platform';
-import { canCreateDatabases, giveOwnDatabase, ownDatabaseProblem } from '../../lib/own-database';
+import { canCreateDatabases, databaseRegion, giveOwnDatabase, ownDatabaseProblem, relocateOwnDatabase } from '../../lib/own-database';
 import { canManageAddresses, removeOwnLink, setOwnLink, toAddress } from '../../lib/own-link';
 import { fallbackProduct, loadProducts, platformUrl } from '../../lib/products';
 import { addDays, formatDay, formatMoment, formatShortDay, isDay, nowIn } from '../../lib/time';
@@ -43,6 +43,8 @@ let saved = Astro.url.searchParams.has('saved');
 const linked = Astro.url.searchParams.get('linked');
 // Set right after the customer's records were moved to a database of their own.
 const moved = Astro.url.searchParams.has('moved');
+// Set right after the customer was moved from one database of theirs to another; holds the old one's name.
+const relocated = Astro.url.searchParams.get('relocated');
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
@@ -132,6 +134,16 @@ if (Astro.request.method === 'POST') {
     problems.push(ownDatabaseProblem(result));
   }
 
+  // Moves a customer who has a database into a new one made where databases are made now.
+  if (action === 'relocate-database' && account.has_own_database) {
+    const result = await relocateOwnDatabase(account);
+    if (result.ok) {
+      await recordEvent({ actor: owner.email, action: 'database_moved', account: subject });
+      return Astro.redirect(`${here}?relocated=${encodeURIComponent(result.oldRef ?? '')}`);
+    }
+    problems.push(result.problem);
+  }
+
   if (action === 'remove-link' && account.domain) {
     await removeOwnLink(account.id, account.domain);
     await recordEvent({ actor: owner.email, action: 'link_changed', account: subject, detail: `اتشال: ${account.domain}` });
@@ -181,6 +193,12 @@ const offeredPlans = plans.filter((plan) => plan.is_active || plan.id === accoun
   </Fragment>
 
   {saved && <p class="notice" role="status"><Icon name="check" />اتحفظ.</p>}
+  {relocated !== null && (
+    <p class="notice" role="status" data-stay>
+      <Icon name="check" />
+      العميل اتنقل لقاعدة جديدة وبياناته كلها معاه. القاعدة القديمة{relocated && <Fragment> (<span class="ltr">{relocated}</span>)</Fragment>} لسه موجودة على نيون كنسخة احتياطية: امسحها من هناك بعد ما تتأكد إن كل حاجة تمام.
+    </p>
+  )}
   {moved && <p class="notice" role="status"><Icon name="check" />العميل بقى ليه قاعدة بيانات خاصة، وكل بياناته اتنقلت ليها.</p>}
   {linked === 'ready' && <p class="notice" role="status"><Icon name="check" />اللينك الخاص اتعمل. ممكن ياخد دقيقة لحد ما يفتح.</p>}
   {linked === 'dns' && <p class="notice" role="status" data-stay><Icon name="check" />الدومين اتضاف على فيرسيل. لسه محتاج تظبط الـ DNS بتاعه من صفحة Domains في فيرسيل عشان يفتح.</p>}
@@ -386,6 +404,18 @@ const offeredPlans = plans.filter((plan) => plan.is_active || plan.id === accoun
                 حجوزاته وأوردراته وبيانات زباينه في قاعدة لوحده، مفيش منها حاجة في القاعدة المشتركة.
                 {account.database_ref && <Fragment> اسمها على نيون: <span class="ltr">{account.database_ref}</span></Fragment>}
               </p>
+              {canCreateDatabases && (
+                <details class="fold">
+                  <summary>انقلها لقاعدة جديدة</summary>
+                  <form class="stack" method="post">
+                    <input type="hidden" name="_action" value="relocate-database" />
+                    <p class="hint">
+                      بيتعمل قاعدة جديدة في <span class="ltr">{databaseRegion}</span> وبيانات العميل بتتنسخ ليها، وبعدها العميل بيشتغل عليها. القاعدة القديمة بتفضل زي ما هي على نيون كنسخة احتياطية.
+                    </p>
+                    <button class="btn btn--block" type="submit">انقل لقاعدة جديدة</button>
+                  </form>
+                </details>
+              )}
             </Fragment>
           ) : (
             <Fragment>

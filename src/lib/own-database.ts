@@ -17,6 +17,9 @@ const chosenOrganization = env('NEON_ORG_ID');
 /** Where new databases are made. The default is next to where Vercel runs the site. */
 const region = env('NEON_REGION') || 'aws-us-east-1';
 
+/** Where a database made now would be, for the owner to read. */
+export const databaseRegion = region;
+
 /** True when this dashboard can make databases at Neon by itself. */
 export const canCreateDatabases = apiKey !== '';
 
@@ -179,4 +182,34 @@ export async function giveOwnDatabase(account: { id: string; slug: string }, pas
   if (answer.reason === 'unreachable') return { ok: false, reason: 'database_unreachable' };
   if (answer.reason === 'bad_link' || answer.reason === 'has_one' || answer.reason === 'is_demo') return { ok: false, reason: answer.reason };
   return { ok: false, reason: 'failed' };
+}
+
+export type RelocateResult = { ok: true; rows: number; oldRef: string | null } | { ok: false; problem: string };
+
+/**
+ * Makes a new database where databases are made now (NEON_REGION) and moves a
+ * customer who already has one into it. The old database is not removed: it
+ * stays at Neon as the copy to fall back on until the owner deletes it.
+ */
+export async function relocateOwnDatabase(account: { id: string; slug: string }): Promise<RelocateResult> {
+  if (!canCreateDatabases) return { ok: false, problem: ownDatabaseProblems.not_set_up };
+  const created = await createAtNeon(`bt-${account.slug}-${region.replace(/^aws-/, '')}`);
+  if (created === 'unreachable') return { ok: false, problem: ownDatabaseProblems.neon_unreachable };
+  if ('refused' in created) return { ok: false, problem: `${ownDatabaseProblems.neon_refused} (${created.refused})` };
+
+  const response = await callPlatform(
+    'database',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountId: account.id, link: created.link, ref: created.ref, relocate: true }) },
+    50_000,
+  );
+  const answer = (await response?.json().catch(() => null)) as { ok?: boolean; rows?: number; oldRef?: string | null; reason?: string } | null;
+  if (answer?.ok) return { ok: true, rows: answer.rows ?? 0, oldRef: answer.oldRef ?? null };
+
+  // With no answer the move may still be running, so the new database is left alone.
+  if (!response || !answer) return { ok: false, problem: 'المنصة ما ردّتش. افتح الصفحة تاني بعد دقيقة وشوف اسم القاعدة اتغيّر ولا لأ قبل ما تجرّب تاني.' };
+  // The new one is thrown away only when the account certainly does not point at it.
+  const [now] = await query<{ database_ref: string | null }>('select database_ref from accounts where id = $1', [account.id]);
+  if (now?.database_ref === created.ref) return { ok: true, rows: 0, oldRef: null };
+  await removeAtNeon(created.ref);
+  return { ok: false, problem: answer.reason === 'unreachable' ? ownDatabaseProblems.database_unreachable : 'النقل ما كملش. العميل لسه على قاعدته القديمة وبياناته زي ما هي.' };
 }

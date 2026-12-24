@@ -14,6 +14,7 @@ export const eventLabels = {
   dashboard_opened: 'دخول لوحة عميل',
   plan_saved: 'تعديل خطة',
   database_given: 'قاعدة بيانات خاصة',
+  database_moved: 'نقل قاعدة البيانات',
   link_changed: 'لينك خاص للعميل',
   site_changed: 'تعديل الصفحة الرئيسية',
   owner_signed_in: 'دخول لوحة المنصة',
